@@ -8,7 +8,7 @@ ROOT = Path(__file__).resolve().parent.parent
 MISTAKE_DIR = Path(os.getenv("PE_MISTAKE_DIR", ROOT / "mistakes"))
 OUT_DIR = Path(os.getenv("PE_OUT_DIR", ROOT / "out"))
 
-MODEL = os.getenv("PE_MODEL", "claude-sonnet-5-5")
+MODEL = os.getenv("PE_MODEL", "gemini-2.5-flash")
 QUESTIONS_PER_SUBJECT = int(os.getenv("PE_QUESTIONS_PER_SUBJECT", "5"))
 # 每科 5 題中，最多幾題由「錯題庫」變形而來（錯題庫不足時自動補新題）
 MISTAKE_VARIANTS = int(os.getenv("PE_MISTAKE_VARIANTS", "2"))
