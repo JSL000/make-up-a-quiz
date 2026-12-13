@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import time
 from typing import Any, Callable
 
 from google import genai
@@ -19,7 +20,12 @@ def set_backend(fn: Backend | None) -> None:
     _backend = fn
 
 
-def complete(system: str, user: str, max_tokens: int = 8000) -> str:
+def _is_retryable_error(err: Exception) -> bool:
+    msg = str(err)
+    return any(tok in msg for tok in ("503", "UNAVAILABLE", "429", "RESOURCE_EXHAUSTED", "500", "INTERNAL"))
+
+
+def complete(system: str, user: str, max_tokens: int = 8000, retries: int = 3) -> str:
     if _backend is not None:
         return _backend(system, user, max_tokens)
 
@@ -28,15 +34,31 @@ def complete(system: str, user: str, max_tokens: int = 8000) -> str:
         raise RuntimeError("GEMINI_API_KEY 未設定或為空值")
 
     client = genai.Client(api_key=api_key)
-    resp = client.models.generate_content(
-        model=config.MODEL,
-        contents=user,
-        config=types.GenerateContentConfig(
-            system_instruction=system,
-            max_output_tokens=max_tokens,
-        ),
-    )
-    return resp.text or ""
+    models = [config.MODEL]
+    fallback = getattr(config, "FALLBACK_MODEL", "").strip()
+    if fallback and fallback not in models:
+        models.append(fallback)
+
+    last_err: Exception | None = None
+    for model_name in models:
+        for attempt in range(retries + 1):
+            try:
+                resp = client.models.generate_content(
+                    model=model_name,
+                    contents=user,
+                    config=types.GenerateContentConfig(
+                        system_instruction=system,
+                        max_output_tokens=max_tokens,
+                    ),
+                )
+                return resp.text or ""
+            except Exception as e:
+                last_err = e
+                if _is_retryable_error(e) and attempt < retries:
+                    time.sleep(2 * (2 ** attempt))
+                    continue
+                break
+    raise last_err  # type: ignore[misc]
 
 
 def extract_json(text: str) -> Any:
@@ -68,16 +90,49 @@ def complete_json(system: str, user: str, max_tokens: int = 8000, retries: int =
         except ValueError as e:
             last = e
     raise last  # type: ignore[misc]
-#```[cite: 2, 4]
+```[cite: 1, 2, 4]
 
-### 驗證步驟
+### 2. `pe_agent/daily.py` 的 `run_daily()`（加入科目間節流停頓）
 
-#* 存檔並推上 GitHub 後，重新執行 `python -m pe_agent daily`（或先用 `python -m pe_agent daily --no-send` 測試）[cite: 9]。
-#* 確認 `AttributeError: module 'pe_agent.llm' has no attribute 'complete_json'` 消失，且六個科目能正常產出題目與解答[cite: 2, 9]。
+在 `daily.py` 最上方加上 `import time`，並把原本的 `run_daily` 改為如下：
 
-#<FollowUp label="Want me to check if digest.py or mistakes.py also hit any Gemini output quirks?" query="幫我檢查 digest.py 與 mistakes.py 搭配 Gemini 輸出時有沒有潛在問題"/>
+```python
+def run_daily(
+    subjects: list[str] | None = None,
+    today: date | None = None,
+    delay_sec: float = 1.5,
+) -> tuple[date, dict, dict, str]:
+    today = today or taipei_today()
+    by_subject: dict[str, list[dict]] = {}
+    errors: dict[str, str] = {}
+    target_subjects = subjects or list(config.SUBJECTS)
+    for idx, subj in enumerate(target_subjects):
+        try:
+            by_subject[subj] = generate_subject(subj, today)
+        except Exception as e:  # 單科失敗不影響其他科
+            errors[subj] = f"{type(e).__name__}: {e}"
+        if delay_sec > 0 and idx < len(target_subjects) - 1:
+            time.sleep(delay_sec)
+    md = render_markdown(today, by_subject, errors)
+    config.OUT_DIR.mkdir(parents=True, exist_ok=True)
+    (config.OUT_DIR / f"{today.isoformat()}.md").write_text(md, encoding="utf-8")
+    (config.OUT_DIR / f"{today.isoformat()}.json").write_text(
+        json.dumps(by_subject, ensure_ascii=False, indent=2), encoding="utf-8"
+    )
+    return today, by_subject, errors, md
+#```[cite: 1, 2]
 
-#<ElicitationsGroup message="補上 complete_json 後，如果還想繼續調整：">
-#  <Elicitation label="檢查 digest.py 與 mistakes.py" query="幫我檢查 digest.py 與 mistakes.py 搭配 Gemini 輸出時有沒有潛在問題"/>
-#  <Elicitation label="強化 JSON 解析容錯" query="如果 Gemini 在 JSON 陣列外面多包一層物件或說明文字，怎麼讓 extract_json 更穩？"/>
-#</ElicitationsGroup>
+### 3. `pe_agent/config.py`（可選：加一個 `FALLBACK_MODEL`）
+
+#如果你想在主模型連試幾次仍遇到 `503` 時自動改打備用模型，可以在 `MODEL` 下面加一行：
+
+#```python
+#FALLBACK_MODEL = os.getenv("PE_FALLBACK_MODEL", "")
+#```[cite: 1]
+
+#---
+
+### 驗證方式
+
+#1. 存檔並跑 `python -m py_compile pe_agent/llm.py pe_agent/daily.py pe_agent/config.py` 確認語法無誤[cite: 1, 2, 4]。
+#2. 推送到 GitHub 或在本機執行 `python -m pe_agent daily --no-send`，觀察遇到暫時性 503 時是否會自動退避重試並順利產出六科題目[cite: 2, 9]。
