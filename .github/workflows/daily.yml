@@ -1,7 +1,7 @@
 name: daily-questions
 on:
   schedule:
-    - cron: "30 22 * * *"   # UTC 22:30 = 台灣每天 06:30
+    - cron: "0 * * * *"   # UTC 22:30 = 台灣每天 06:30
   workflow_dispatch:
 
 permissions:
