@@ -34,6 +34,8 @@ def _is_retryable_error(err: Exception) -> bool:
             "timeout",
             "Timeout",
             "DEADLINE_EXCEEDED",
+            "ReadTimeout",
+            "read operation timed out"
         )
     )
 
@@ -49,9 +51,9 @@ def _build_client(api_key: str, timeout_sec: float) -> genai.Client:
 def complete(
     system: str,
     user: str,
-    max_tokens: int = 12000,
+    max_tokens: int = 8192,
     retries: int = 3,
-    timeout_sec: float = 45.0,
+    timeout_sec: float = 120.0,
 ) -> str:
     if _backend is not None:
         return _backend(system, user, max_tokens)
