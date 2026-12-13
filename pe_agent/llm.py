@@ -22,10 +22,37 @@ def set_backend(fn: Backend | None) -> None:
 
 def _is_retryable_error(err: Exception) -> bool:
     msg = str(err)
-    return any(tok in msg for tok in ("503", "UNAVAILABLE", "429", "RESOURCE_EXHAUSTED", "500", "INTERNAL"))
+    return any(
+        tok in msg
+        for tok in (
+            "503",
+            "UNAVAILABLE",
+            "429",
+            "RESOURCE_EXHAUSTED",
+            "500",
+            "INTERNAL",
+            "timeout",
+            "Timeout",
+            "DEADLINE_EXCEEDED",
+        )
+    )
 
 
-def complete(system: str, user: str, max_tokens: int = 8000, retries: int = 3) -> str:
+def _build_client(api_key: str, timeout_sec: float) -> genai.Client:
+    try:
+        http_opts = types.HttpOptions(timeout=timeout_sec)
+        return genai.Client(api_key=api_key, http_options=http_opts)
+    except Exception:
+        return genai.Client(api_key=api_key)
+
+
+def complete(
+    system: str,
+    user: str,
+    max_tokens: int = 12000,
+    retries: int = 3,
+    timeout_sec: float = 45.0,
+) -> str:
     if _backend is not None:
         return _backend(system, user, max_tokens)
 
@@ -33,14 +60,14 @@ def complete(system: str, user: str, max_tokens: int = 8000, retries: int = 3) -
     if not api_key:
         raise RuntimeError("GEMINI_API_KEY 未設定或為空值")
 
-    client = genai.Client(api_key=api_key)
+    client = _build_client(api_key, timeout_sec)
     models = [config.MODEL]
     fallback = getattr(config, "FALLBACK_MODEL", "").strip()
     if fallback and fallback not in models:
         models.append(fallback)
 
     last_err: Exception | None = None
-    for model_name in models:
+    for m_idx, model_name in enumerate(models):
         for attempt in range(retries + 1):
             try:
                 resp = client.models.generate_content(
@@ -55,84 +82,117 @@ def complete(system: str, user: str, max_tokens: int = 8000, retries: int = 3) -
             except Exception as e:
                 last_err = e
                 if _is_retryable_error(e) and attempt < retries:
-                    time.sleep(2 * (2 ** attempt))
+                    wait = 2 * (2 ** attempt)
+                    print(
+                        f"  [重試] 模型 {model_name} 暫時性錯誤（第 {attempt + 1}/{retries} 次），{wait}s 後重試...",
+                        flush=True,
+                    )
+                    time.sleep(wait)
                     continue
+                if m_idx < len(models) - 1:
+                    print(
+                        f"  [切換] 模型 {model_name} 失敗，改用備用模型 {models[m_idx + 1]}...",
+                        flush=True,
+                    )
                 break
     raise last_err  # type: ignore[misc]
 
 
+def _escape_newlines_in_strings(raw: str) -> str:
+    """修復 JSON 字串值內部未跳脫的換行符號。"""
+    out: list[str] = []
+    in_str = False
+    escaped = False
+    for ch in raw:
+        if escaped:
+            out.append(ch)
+            escaped = False
+            continue
+        if ch == "\\":
+            out.append(ch)
+            escaped = True
+            continue
+        if ch == '"':
+            in_str = not in_str
+            out.append(ch)
+            continue
+        if in_str and ch in ("\n", "\r"):
+            if ch == "\n":
+                out.append("\\n")
+            continue
+        out.append(ch)
+    return "".join(out)
+
+
+def _try_loads(candidate: str) -> Any:
+    for variant in (candidate, _escape_newlines_in_strings(candidate)):
+        try:
+            return json.loads(variant)
+        except json.JSONDecodeError:
+            continue
+    return None
+
+
 def extract_json(text: str) -> Any:
     t = text.strip()
-    t = re.sub(r"^```(?:json)?\s*", "", t)
+    t = re.sub(r"^```(?:json)?\s*", "", t, flags=re.IGNORECASE)
     t = re.sub(r"\s*```$", "", t)
-    try:
-        return json.loads(t)
-    except json.JSONDecodeError:
-        pass
-    spans = []
+
+    parsed = _try_loads(t)
+    if parsed is not None:
+        return parsed
+
+    spans: list[tuple[int, int]] = []
     for o, c in (("[", "]"), ("{", "}")):
         i, j = t.find(o), t.rfind(c)
         if i != -1 and j > i:
             spans.append((i, j))
-    for i, j in sorted(spans):
-        try:
-            return json.loads(t[i : j + 1])
-        except json.JSONDecodeError:
-            continue
+
+    for i, j in sorted(spans, key=lambda x: x[1] - x[0], reverse=True):
+        parsed = _try_loads(t[i : j + 1])
+        if parsed is not None:
+            return parsed
+
     raise ValueError("模型回覆不是有效 JSON")
 
 
-def complete_json(system: str, user: str, max_tokens: int = 8000, retries: int = 1) -> Any:
+def extract_json_list(text: str) -> list[Any]:
+    """將模型回覆解析並正規化為 list；若外層為包著陣列的 dict，會自動取出。"""
+    data = extract_json(text)
+    if isinstance(data, list):
+        return data
+    if isinstance(data, dict):
+        for key in ("questions", "items", "data", "problems", "quiz"):
+            val = data.get(key)
+            if isinstance(val, list):
+                return val
+        for val in data.values():
+            if isinstance(val, list):
+                return val
+        if "question" in data:
+            return [data]
+    raise ValueError("模型應回傳 JSON 陣列")
+
+
+def complete_json(
+    system: str,
+    user: str,
+    max_tokens: int = 12000,
+    retries: int = 2,
+    expect_list: bool = False,
+) -> Any:
     last: Exception | None = None
-    for _ in range(retries + 1):
+    for attempt in range(retries + 1):
         try:
-            return extract_json(complete(system, user, max_tokens))
-        except ValueError as e:
+            raw = complete(system, user, max_tokens=max_tokens)
+            return extract_json_list(raw) if expect_list else extract_json(raw)
+        except (ValueError, json.JSONDecodeError) as e:
             last = e
+            if attempt < retries:
+                print(
+                    f"  [重試] JSON 解析失敗（第 {attempt + 1}/{retries} 次）：{e}，重新生成...",
+                    flush=True,
+                )
+                time.sleep(1.5)
+                continue
     raise last  # type: ignore[misc]
-#```[cite: 1, 2, 4]
-
-### 2. `pe_agent/daily.py` 的 `run_daily()`（加入科目間節流停頓）
-
-#在 `daily.py` 最上方加上 `import time`，並把原本的 `run_daily` 改為如下：
-
-#```python
-def run_daily(
-    subjects: list[str] | None = None,
-    today: date | None = None,
-    delay_sec: float = 1.5,
-) -> tuple[date, dict, dict, str]:
-    today = today or taipei_today()
-    by_subject: dict[str, list[dict]] = {}
-    errors: dict[str, str] = {}
-    target_subjects = subjects or list(config.SUBJECTS)
-    for idx, subj in enumerate(target_subjects):
-        try:
-            by_subject[subj] = generate_subject(subj, today)
-        except Exception as e:  # 單科失敗不影響其他科
-            errors[subj] = f"{type(e).__name__}: {e}"
-        if delay_sec > 0 and idx < len(target_subjects) - 1:
-            time.sleep(delay_sec)
-    md = render_markdown(today, by_subject, errors)
-    config.OUT_DIR.mkdir(parents=True, exist_ok=True)
-    (config.OUT_DIR / f"{today.isoformat()}.md").write_text(md, encoding="utf-8")
-    (config.OUT_DIR / f"{today.isoformat()}.json").write_text(
-        json.dumps(by_subject, ensure_ascii=False, indent=2), encoding="utf-8"
-    )
-    return today, by_subject, errors, md
-#```[cite: 1, 2]
-
-### 3. `pe_agent/config.py`（可選：加一個 `FALLBACK_MODEL`）
-
-#如果你想在主模型連試幾次仍遇到 `503` 時自動改打備用模型，可以在 `MODEL` 下面加一行：
-
-#```python
-#FALLBACK_MODEL = os.getenv("PE_FALLBACK_MODEL", "")
-#```[cite: 1]
-
-#---
-
-### 驗證方式
-
-#1. 存檔並跑 `python -m py_compile pe_agent/llm.py pe_agent/daily.py pe_agent/config.py` 確認語法無誤[cite: 1, 2, 4]。
-#2. 推送到 GitHub 或在本機執行 `python -m pe_agent daily --no-send`，觀察遇到暫時性 503 時是否會自動退避重試並順利產出六科題目[cite: 2, 9]。
