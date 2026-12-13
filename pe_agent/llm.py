@@ -68,7 +68,7 @@ def complete_json(system: str, user: str, max_tokens: int = 8000, retries: int =
         except ValueError as e:
             last = e
     raise last  # type: ignore[misc]
-```[cite: 2, 4]
+#```[cite: 2, 4]
 
 ### 驗證步驟
 
