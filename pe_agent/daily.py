@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import math
+import time
 from datetime import date, datetime
 from zoneinfo import ZoneInfo
 
@@ -133,7 +134,7 @@ def render_markdown(day: date, by_subject: dict[str, list[dict]], errors: dict[s
         for i, q in enumerate(by_subject[subj], 1):
             n += 1
             tag = "（錯題變形）" if q.get("origin") == "variant" else ""
-            L += [f"### {subj} Q{i}｜{q.get('topic','')}　難度 {q.get('difficulty','?')}/5 {tag}", "",
+            L += [f"### {subj} Q{i}｜{q.get('topic','')} 難度 {q.get('difficulty','?')}/5 {tag}", "",
                   q["question"], "", "**解題步驟**", ""]
             L += [f"{k}. {s}" for k, s in enumerate(q.get("steps", []), 1)]
             L += ["", f"**答案：** {q.get('answer','')}", "",
@@ -158,18 +159,29 @@ def render_line_questions(day: date, by_subject: dict[str, list[dict]]) -> str:
     return "\n".join(L)
 
 
-def run_daily(subjects: list[str] | None = None, today: date | None = None) -> tuple[date, dict, dict, str]:
+def run_daily(
+    subjects: list[str] | None = None,
+    today: date | None = None,
+    delay_sec: float = 1.5,
+) -> tuple[date, dict, dict, str]:
     today = today or taipei_today()
     by_subject: dict[str, list[dict]] = {}
     errors: dict[str, str] = {}
-    for subj in subjects or list(config.SUBJECTS):
+    target_subjects = subjects or list(config.SUBJECTS)
+    for idx, subj in enumerate(target_subjects):
         try:
             by_subject[subj] = generate_subject(subj, today)
         except Exception as e:  # 單科失敗不影響其他科
             errors[subj] = f"{type(e).__name__}: {e}"
+        if delay_sec > 0 and idx < len(target_subjects) - 1:
+            time.sleep(delay_sec)
     md = render_markdown(today, by_subject, errors)
     config.OUT_DIR.mkdir(parents=True, exist_ok=True)
     (config.OUT_DIR / f"{today.isoformat()}.md").write_text(md, encoding="utf-8")
     (config.OUT_DIR / f"{today.isoformat()}.json").write_text(
-        json.dumps(by_subject, ensure_ascii=False, indent=2), encoding="utf-8")
+        json.dumps(by_subject, ensure_ascii=False, indent=2), encoding="utf-8"
+    )
     return today, by_subject, errors, md
+#```[cite: 2]
+
+#貼上後一樣跑一下 `python -m py_compile pe_agent/daily.py` 確認無誤即可推上 GitHub 執行。
