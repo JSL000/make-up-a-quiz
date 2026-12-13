@@ -41,8 +41,9 @@ def _is_retryable_error(err: Exception) -> bool:
 
 
 def _build_client(api_key: str, timeout_sec: float) -> genai.Client:
+    timeout_ms = max(10_000, int(timeout_sec * 1000))
     try:
-        http_opts = types.HttpOptions(timeout=timeout_sec)
+        http_opts = types.HttpOptions(timeout=timeout_ms)
         return genai.Client(api_key=api_key, http_options=http_opts)
     except Exception:
         return genai.Client(api_key=api_key)
