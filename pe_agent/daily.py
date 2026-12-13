@@ -96,14 +96,22 @@ def generate_subject(subject: str, today: date) -> list[dict]:
     n = config.QUESTIONS_PER_SUBJECT
     seeds = mistakes.pick_seeds(subject, min(config.MISTAKE_VARIANTS, n), today)
     topics = pick_topics(subject, n - len(seeds), today)
-    data = llm.complete_json(SYSTEM, build_prompt(subject, topics, seeds, n))
-    if not isinstance(data, list):
-        raise ValueError("模型應回傳 JSON 陣列")
+    print(f"  呼叫模型生成 {n} 題（錯題變形 {len(seeds)} 題）...", flush=True)
+    data = llm.complete_json(
+        SYSTEM,
+        build_prompt(subject, topics, seeds, n),
+        max_tokens=12000,
+        retries=2,
+        expect_list=True,
+    )
     qs = [q for q in data if isinstance(q, dict) and q.get("question")][:n]
-    for q in qs:
+    if not qs:
+        raise ValueError("模型回傳的陣列中沒有有效題目")
+    for idx, q in enumerate(qs, 1):
         q["subject"] = subject
         q["verify"] = verify(q)
         if q["verify"] in ("mismatch", "error"):
+            print(f"  第 {idx} 題驗算 {q['verify']}，嘗試修復...", flush=True)
             fixed = _repair(q)
             if fixed and fixed.get("question"):
                 fixed.update(subject=subject, verify=verify(fixed))
