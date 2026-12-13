@@ -90,13 +90,13 @@ def complete_json(system: str, user: str, max_tokens: int = 8000, retries: int =
         except ValueError as e:
             last = e
     raise last  # type: ignore[misc]
-```[cite: 1, 2, 4]
+#```[cite: 1, 2, 4]
 
 ### 2. `pe_agent/daily.py` 的 `run_daily()`（加入科目間節流停頓）
 
-在 `daily.py` 最上方加上 `import time`，並把原本的 `run_daily` 改為如下：
+#在 `daily.py` 最上方加上 `import time`，並把原本的 `run_daily` 改為如下：
 
-```python
+#```python
 def run_daily(
     subjects: list[str] | None = None,
     today: date | None = None,
